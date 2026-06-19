@@ -99,11 +99,66 @@ bool PoseSE3Parameterization::Plus(const double *x, const double *delta, double 
 }
 
 
-bool PoseSE3Parameterization::ComputeJacobian(const double *x, double *jacobian) const
+bool PoseSE3Parameterization::PlusJacobian(const double *x, double *jacobian) const
 {
     Eigen::Map<Eigen::Matrix<double, 7, 6, Eigen::RowMajor>> j(jacobian);
     (j.topRows(6)).setIdentity();
     (j.bottomRows(1)).setZero();
+
+    return true;
+}
+
+// Minus is the inverse of Plus. Plus applies the left-multiplied SE3 increment
+// Delta = exp(se3(delta)): q_plus = Delta_q * q, t_plus = Delta_q * t + Delta_t.
+// Hence the increment between y and x is Delta = T_y * T_x^{-1}, and
+// delta = log(Delta) = [upsilon; omega] in the same [t, rot] ordering used by
+// getTransformFromSe3.
+bool PoseSE3Parameterization::Minus(const double *y, const double *x, double *y_minus_x) const
+{
+    Eigen::Map<const Eigen::Vector3d> t_y(y);
+    Eigen::Map<const Eigen::Quaterniond> q_y(y + 3);
+    Eigen::Map<const Eigen::Vector3d> t_x(x);
+    Eigen::Map<const Eigen::Quaterniond> q_x(x + 3);
+
+    // Delta = T_y * T_x^{-1}
+    Eigen::Quaterniond dq = (q_y * q_x.conjugate()).normalized();
+    if (dq.w() < 0.0) dq.coeffs() *= -1.0;
+    Eigen::Vector3d dt = t_y - dq * t_x;
+
+    // omega = log(dq)
+    Eigen::AngleAxisd aa(dq);
+    double theta = aa.angle();
+    Eigen::Vector3d omega = aa.axis() * theta;
+
+    // upsilon = V^{-1} * dt, with V the SO(3) left Jacobian used in
+    // getTransformFromSe3 (t = V * upsilon).
+    Eigen::Matrix3d Omega = skew(omega);
+    Eigen::Matrix3d Vinv;
+    if (theta < 1e-10)
+    {
+        Vinv = Eigen::Matrix3d::Identity() - 0.5 * Omega;
+    }
+    else
+    {
+        double half_theta = 0.5 * theta;
+        double coeff = (1.0 / (theta * theta)) *
+                       (1.0 - (theta * std::cos(half_theta)) / (2.0 * std::sin(half_theta)));
+        Vinv = Eigen::Matrix3d::Identity() - 0.5 * Omega + coeff * (Omega * Omega);
+    }
+    Eigen::Vector3d upsilon = Vinv * dt;
+
+    Eigen::Map<Eigen::Matrix<double, 6, 1>> delta(y_minus_x);
+    delta.head<3>() = upsilon;
+    delta.tail<3>() = omega;
+
+    return true;
+}
+
+bool PoseSE3Parameterization::MinusJacobian(const double *x, double *jacobian) const
+{
+    Eigen::Map<Eigen::Matrix<double, 6, 7, Eigen::RowMajor>> j(jacobian);
+    j.leftCols<6>().setIdentity();
+    j.rightCols<1>().setZero();
 
     return true;
 }
